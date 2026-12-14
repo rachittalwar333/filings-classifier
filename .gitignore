@@ -1,0 +1,25 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+
+.env
+*.key
+
+# Raw downloads and the labelling work file stay local; the final labelled splits are committed.
+data/raw/*
+!data/raw/.gitkeep
+data/work/
+*.pdf
+
+# Model weights and checkpoints
+outputs/
+*.safetensors
+*.bin
+
+.DS_Store
+.idea/
+.vscode/
+.ipynb_checkpoints/

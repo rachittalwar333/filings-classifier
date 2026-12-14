@@ -1,0 +1,151 @@
+# Filings Classifier
+
+Classifies Indian stock-exchange **corporate announcements** (NSE, Nifty 100 companies) into
+8 event types, with the emphasis on the rare, high-impact ones: **promoter share pledges** and
+**defaults/delays**. A small open model fine-tuned with **QLoRA** is compared against a
+**few-shot GPT** baseline and a **TF-IDF + logistic regression** baseline on a human-reviewed
+test set: macro-F1, per-class precision/recall, confusion matrices, latency and cost per 1,000 filings.
+
+> **Disclaimer:** research/education only, not investment advice. The classifier labels what a
+> filing *is*; it says nothing about what to do with a stock.
+
+## Why fine-tuning (and not an agent or a prompt)
+
+This is a narrow, high-volume, fixed-label task: thousands of filings a day, the same 8 labels,
+and nothing to look up. That's the case where a small fine-tuned model can match a large model's
+accuracy at a fraction of the cost and latency, and run on your own hardware. The open question
+this repo answers with numbers is **whether it actually does**, and whether either beats a
+TF-IDF baseline that costs nothing.
+
+## Labels
+
+| Label | What it covers |
+|---|---|
+| `results` | quarterly/annual results, results board meetings, earnings-call transcripts |
+| `order_win` | orders, contracts, letters of award |
+| `management_change` | director / CEO / CFO / KMP / auditor appointments and exits |
+| **`pledge`** | creation, invocation or release of a pledge/encumbrance on promoter shares |
+| **`default_delay`** | default or delay on interest/principal, stress-linked rating downgrades, IBC |
+| `fund_raise` | QIP, rights, preferential issue, NCDs/bonds |
+| `m_and_a` | acquisitions, mergers, demergers, stake sales, JVs |
+| `routine_other` | everything else (AGM notices, trading-window closures, investor meets...) |
+
+## Pipeline
+
+```mermaid
+flowchart LR
+    NSE[(NSE corporate<br/>announcements<br/>Nifty 100)] --> C[collect<br/>subject + description]
+    C --> D[dedupe<br/>numbers & months normalised]
+    D --> P[pool ~1,500<br/>rare-class oversampling<br/>+ subject stratification]
+    P --> L[LLM pre-label<br/>few-shot, temp 0]
+    L --> S[stratified split<br/>train / val / test]
+    S --> R{Human review<br/>ALL of test,<br/>sample of train}
+    R --> F[(data/final)]
+
+    F --> B1[Few-shot GPT<br/>baseline]
+    F --> B2[TF-IDF + LR<br/>baseline]
+    F --> Q[QLoRA fine-tune<br/>Qwen2.5-1.5B, 4-bit NF4<br/>class-weighted loss<br/>Colab T4]
+    Q --> PR[predict.py<br/>CUDA / MPS / CPU]
+    B1 --> E[evaluate<br/>macro-F1, per-class P/R,<br/>confusion, latency,<br/>USD per 1,000]
+    B2 --> E
+    PR --> E
+```
+
+## Setup
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env      # OPENAI_API_KEY, and prices for the cost column
+```
+
+## Workflow
+
+```bash
+# 1. Data (public NSE announcements; polite rate limit; attachments not downloaded)
+python -m filings collect --from 2024-01-01 --to 2026-11-30
+
+# 2. Labelling
+python -m filings pool --n 1500           # oversample likely pledge/default items
+python -m filings prelabel                # LLM pre-labels (resumable)
+python -m filings split                   # stratified 70/10/20
+python -m filings review --split test     # a human reviews EVERY test item
+python -m filings review --split train --sample 150
+python -m filings build                   # refuses if any test item is unreviewed
+
+# 3. Baselines
+python -m filings baseline-llm
+python -m filings baseline-tfidf
+
+# 4. Fine-tune on Colab: open notebooks/qlora_finetune.ipynb (free T4)
+#    then locally, with the downloaded adapter:
+python -m filings predict --adapter outputs/qlora/adapter --split test
+
+# 5. Report
+python -m filings evaluate                # writes reports/REPORT.md and reports/metrics.json
+```
+
+The review tool shows each announcement with its pre-label. Press Enter to accept or 1–8 to
+correct, and it saves as you go. It reports how often the LLM's pre-label matched the human
+label, which is itself a useful number: it says how far you could trust LLM labels without review.
+
+## Training details (`filings/train.py`)
+
+- **Model:** `Qwen/Qwen2.5-1.5B` as a sequence classifier (configurable, e.g. Llama-3.2-1B).
+- **QLoRA:** 4-bit NF4 with double quantisation via bitsandbytes; LoRA r=16, α=32 on the
+  q/k/v/o projections. The classification head is trained in full and saved with the adapter.
+- **Imbalance:** class-weighted cross-entropy (inverse square-root frequency, mean-normalised).
+- **Selection:** best epoch by validation macro-F1, not loss.
+- **Inference:** `predict.py` loads the base model in fp16/fp32 plus the adapter, so it runs on
+  a laptop (Apple MPS or CPU) without bitsandbytes.
+
+The training and inference code path was checked locally on a tiny Qwen2-architecture test
+model (CPU, no 4-bit). The real 1.5B run is the Colab notebook.
+
+## Results
+
+**Not run yet.** The dataset still has to be collected and reviewed. `reports/REPORT.md` is
+generated by `python -m filings evaluate`; only its numbers go here.
+
+| Model | Macro-F1 | pledge recall | default_delay recall | p95 latency | USD / 1,000 filings |
+|---|---|---|---|---|---|
+| Few-shot GPT | n/a | n/a | n/a | n/a | n/a |
+| TF-IDF + LR | n/a | n/a | n/a | n/a | n/a |
+| QLoRA Qwen2.5-1.5B | n/a | n/a | n/a | n/a | n/a |
+
+LLM pre-label agreement with human review: n/a
+
+**Conclusion (when the fine-tuned model is worth it):** to be written from the results.
+
+Cost method: LLM cost = measured tokens × the prices you set in `.env`. Fine-tuned cost =
+measured seconds per filing (batched) × `GPU_PRICE_PER_HOUR`. Both are printed in the report so
+they can be checked.
+
+## Tests
+
+```bash
+pytest -q
+```
+
+Offline, with synthetic announcements and fake LLMs. They cover:
+- NSE response parsing;
+- de-duplication;
+- rare-class oversampling;
+- stratified splits that keep every class in train and test;
+- the review workflow, including the guard that blocks an unreviewed test set;
+- LLM output parsing, retry and fallback, and token counting;
+- the TF-IDF baseline;
+- class weights and the Trainer metric;
+- cost and metric calculations in the report.
+
+## Roadmap
+
+- [ ] Collect, pre-label and review ~1,500 announcements
+- [ ] Run both baselines and the Colab fine-tune; publish REPORT.md
+- [ ] Add BSE announcements (wider small-cap coverage, where pledges are more common)
+- [ ] Calibrate confidence and route low-confidence filings to the LLM (cascade)
+
+## Related projects
+
+- [equity-research-copilot](https://github.com/rachittalwar333/equity-research-copilot): multi-agent research copilot (LangGraph, hybrid RAG, MCP)
+- [earnings-call-analyst](https://github.com/rachittalwar333/earnings-call-analyst): advanced RAG pipeline over earnings calls (deliberately not an agent)

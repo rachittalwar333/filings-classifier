@@ -1,0 +1,14 @@
+# Local: collection, labelling, baselines, inference, evaluation. Tested with Python 3.12 (Dec 2026).
+torch>=2.5
+transformers>=5.0,<6
+peft>=0.22
+accelerate>=1.0
+datasets>=4.0
+scikit-learn>=1.6
+langchain-core>=1.9,<2
+langchain-openai>=1.8,<2
+pydantic>=2.10,<3
+python-dotenv>=1.0
+requests>=2.32
+numpy>=1.26
+pytest>=9.0

@@ -1,0 +1,3 @@
+# Colab / CUDA GPU training (adds bitsandbytes for 4-bit QLoRA).
+-r requirements.txt
+bitsandbytes>=0.45
